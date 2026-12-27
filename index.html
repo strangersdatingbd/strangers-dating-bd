@@ -1,0 +1,114 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strangers Dating BD</title>
+<style>
+:root{--bg:#eef6f4;--card:#fff;--ink:#14332f;--line:#b9d6d0;--a:#c2185b;--t:#0f766e;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0e2421;--card:#173531;--ink:#e6f4f1;--line:#2f5a53;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 sans-serif}
+main{max-width:420px;margin:auto;padding:20px 16px}
+input[type=text],input[type=number],select{width:100%;padding:11px;margin:5px 0;border:2px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);font:inherit}
+button{font:inherit;padding:10px 15px;border:2px solid var(--line);border-radius:99px;background:var(--card);color:var(--ink)}
+.main{width:100%;margin-top:10px;background:var(--a);border-color:var(--a);color:#fff}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0}
+#other img{width:52px;height:52px;border-radius:50%;object-fit:cover}#other span{font-size:2.4rem}
+#log{height:300px;overflow:auto;background:var(--card);border-radius:16px;padding:12px}
+#log p{margin:6px 0;overflow-wrap:anywhere}#log p.me{text-align:right;color:var(--t);font-weight:bold}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Strangers Dating BD</h1>
+<section id="join">
+<input type="text" id="name" maxlength="20" placeholder="তোমার নাম">
+<select id="gender"><option value="ছেলে">ছেলে</option><option value="মেয়ে">মেয়ে</option></select>
+<input type="number" id="age" min="18" max="80" placeholder="বয়স (১৮+)">
+<p>Gmail ব্যবহার করলে প্রোফাইল ছবি দিতে পারো:</p><input type="file" id="file" accept="image/*">
+<button class="main" id="gmail">Gmail দিয়ে ঢোকো</button>
+<button class="main" id="guest">গেস্ট হিসেবে ঢোকো</button>
+</section>
+<section id="chat" hidden>
+<div class="row" id="other"></div><div id="log"></div>
+<form class="row" id="send"><input type="text" id="msg" maxlength="300" placeholder="মেসেজ লেখো"><button>পাঠাও</button></form>
+<div class="row"><button id="next">পরের জন</button><button id="report">রিপোর্ট</button><button id="block">ব্লক</button></div>
+</section>
+<p id="err" role="alert"></p>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script>
+firebase.initializeApp({apiKey:"AIzaSyC2ySXAVHJPNaowTpL8Oxr4EutVX2drPXs",authDomain:"strangers-dating-bd.firebaseapp.com",projectId:"strangers-dating-bd",appId:"1:142572898653:web:7425aa5f9c2694fd9b40b4"});
+const auth=firebase.auth(),db=firebase.firestore(),slot=db.doc('lobby/slot');
+const $=i=>document.getElementById(i);
+let me,profile,chat,partner,loop,stopChats,stopMsgs,stopChat;
+const blocked=JSON.parse(localStorage.getItem('blocked')||'[]');
+const fail=e=>$('err').textContent='সমস্যা: '+e.message;
+function note(t,mine){const p=document.createElement('p');p.textContent=t;if(mine)p.className='me';$('log').append(p);$('log').scrollTop=1e6}
+
+function shrink(f){return new Promise((ok,no)=>{const img=new Image();img.onload=()=>{const c=document.createElement('canvas');c.width=c.height=128;const s=Math.min(img.width,img.height);c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,128,128);ok(c.toDataURL('image/jpeg',.7))};img.onerror=()=>no(new Error('ছবিটা খোলা যায়নি'));img.src=URL.createObjectURL(f)})}
+
+async function enter(google){
+  $('err').textContent='';
+  const name=$('name').value.trim(),age=+$('age').value;
+  if(!(age>=18&&age<=80)){$('err').textContent='শুধু ১৮+ ঢুকতে পারবে। সঠিক বয়স দাও।';return}
+  try{
+    const res=google?await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()):await auth.signInAnonymously();
+    me=res.user.uid;
+    const f=$('file').files[0];
+    profile={uid:me,name:name||'Guest'+Math.floor(Math.random()*9000+1000),gender:$('gender').value,age,photo:google&&f?await shrink(f):''};
+    $('join').hidden=true;$('chat').hidden=false;search();
+  }catch(e){fail(e)}
+}
+$('gmail').onclick=()=>enter(true);
+$('guest').onclick=()=>enter(false);
+
+function leave(){
+  clearInterval(loop);[stopChats,stopMsgs,stopChat].forEach(s=>s&&s());
+  if(chat)db.doc('chats/'+chat).update({ended:true}).catch(()=>{});
+  chat=partner=null;
+}
+function search(){
+  leave();$('other').textContent='';$('log').textContent='';note('কাউকে খোঁজা হচ্ছে…');
+  stopChats=db.collection('chats').where('users','array-contains',me).onSnapshot(q=>{
+    const d=q.docs.find(d=>!d.data().ended&&!chat);
+    if(d)open(d);
+  },fail);
+  tryMatch();loop=setInterval(tryMatch,5000);
+}
+function tryMatch(){
+  if(chat)return;
+  db.runTransaction(async tx=>{
+    const s=(await tx.get(slot)).data();
+    if(!s||s.uid===me||Date.now()-s.t>20000){tx.set(slot,{...profile,t:Date.now()});return}
+    if(blocked.includes(s.uid))return;
+    const {t,...other}=s;
+    tx.set(db.collection('chats').doc(),{users:[s.uid,me],p:{[s.uid]:other,[me]:profile},ended:false,t:Date.now()});
+    tx.delete(slot);
+  }).catch(fail);
+}
+function open(d){
+  const data=d.data(),id=data.users.find(u=>u!==me);
+  // পুরোনো বা ব্লক করা চ্যাট বন্ধ করে দাও
+  if(blocked.includes(id)||Date.now()-data.t>60000){d.ref.update({ended:true}).catch(()=>{});return}
+  chat=d.id;partner=id;clearInterval(loop);stopChats&&stopChats();
+  const p=data.p[id];
+  let pic;
+  if(p.photo&&p.photo.startsWith('data:image/jpeg')){pic=new Image();pic.src=p.photo}
+  else{pic=document.createElement('span');pic.textContent=p.gender==='মেয়ে'?'👧':'👦'}
+  const b=document.createElement('b');b.textContent=`${p.name} (${p.gender}), বয়স ${p.age}`;
+  $('other').replaceChildren(pic,b);$('log').textContent='';note('যুক্ত হয়েছে। হাই বলো!');
+  stopMsgs=d.ref.collection('messages').orderBy('t').onSnapshot(q=>q.docChanges().forEach(c=>{
+    if(c.type==='added'){const m=c.doc.data();note(m.text,m.from===me)}
+  }),fail);
+  stopChat=d.ref.onSnapshot(s=>{if(s.data().ended){note('ওপাশের জন চলে গেছে। "পরের জন" চাপো।');$('send').hidden=true}});
+  $('send').hidden=false;
+}
+$('send').onsubmit=e=>{
+  e.preventDefault();const text=$('msg').value.trim();if(!text||!chat)return;
+  if(/http|www\.|[0-9০-৯]{8,}/i.test(text)){note('লিংক বা ফোন নম্বর পাঠানো যাবে না।');return}
+  $('msg').value='';
+  db.collection('chats/'+chat+'/messages').add({from:me,text,t:Date.now()}).catch(fail);
+};
+$('next').onclick=search;
+$('report').onclick=()=>{if(partner)db.collection('reports').add({from:me,about:partner,chat,t:Date.now()}).then(search).catch(fail)};
+$('block').onclick=()=>{if(partner){blocked.push(partner);localStorage.setItem('blocked',JSON.stringify(blocked));search()}};
+addEventListener('pagehide',leave);
+</script></body></html>
